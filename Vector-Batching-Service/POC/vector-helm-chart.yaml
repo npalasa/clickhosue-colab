@@ -1,0 +1,182 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vector-config
+  namespace: clickhouse
+data:
+  vector.yaml: |
+    data_dir: /var/lib/vector
+
+    api:
+      enabled: true
+      address: 0.0.0.0:8686
+
+    sources:
+      kafka_ingest_1:
+        type: kafka
+        bootstrap_servers: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+        group_id: "c2-ch-poc-ingest"
+        topics:
+          # Matches: <tenant_id>.<table_name>_click_house
+          - '^[^.]+\..+_click_house$'
+        auto_offset_reset: "earliest"
+        commit_interval_ms: 5000
+        fetch_wait_max_ms: 50
+        session_timeout_ms: 45000
+        drain_timeout_ms: 25000
+        decoding:
+          codec: json
+        topic_key: "source_topic"
+        librdkafka_options:
+          partition.assignment.strategy: "cooperative-sticky"
+          fetch.min.bytes: "1048576"
+          fetch.max.bytes: "104857600"
+          max.partition.fetch.bytes: "8388608"
+          queued.min.messages: "200000"
+          queued.max.messages.kbytes: "131072"
+          topic.metadata.refresh.interval.ms: "10000"
+          allow.auto.create.topics: "false"
+
+      kafka_ingest_2:
+        type: kafka
+        bootstrap_servers: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+        group_id: "c2-ch-poc-ingest"
+        topics:
+          - '^[^.]+\..+_click_house$'
+        auto_offset_reset: "earliest"
+        commit_interval_ms: 5000
+        fetch_wait_max_ms: 50
+        session_timeout_ms: 45000
+        drain_timeout_ms: 25000
+        decoding:
+          codec: json
+        topic_key: "source_topic"
+        librdkafka_options:
+          partition.assignment.strategy: "cooperative-sticky"
+          fetch.min.bytes: "1048576"
+          fetch.max.bytes: "104857600"
+          max.partition.fetch.bytes: "8388608"
+          queued.min.messages: "200000"
+          queued.max.messages.kbytes: "131072"
+          topic.metadata.refresh.interval.ms: "10000"
+          allow.auto.create.topics: "false"
+
+      kafka_ingest_3:
+        type: kafka
+        bootstrap_servers: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+        group_id: "c2-ch-poc-ingest"
+        topics:
+          - '^[^.]+\..+_click_house$'
+        auto_offset_reset: "earliest"
+        commit_interval_ms: 5000
+        fetch_wait_max_ms: 50
+        session_timeout_ms: 45000
+        drain_timeout_ms: 25000
+        decoding:
+          codec: json
+        topic_key: "source_topic"
+        librdkafka_options:
+          partition.assignment.strategy: "cooperative-sticky"
+          fetch.min.bytes: "1048576"
+          fetch.max.bytes: "104857600"
+          max.partition.fetch.bytes: "8388608"
+          queued.min.messages: "200000"
+          queued.max.messages.kbytes: "131072"
+          topic.metadata.refresh.interval.ms: "10000"
+          allow.auto.create.topics: "false"
+
+      kafka_ingest_4:
+        type: kafka
+        bootstrap_servers: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+        group_id: "c2-ch-poc-ingest"
+        topics:
+          - '^[^.]+\..+_click_house$'
+        auto_offset_reset: "earliest"
+        commit_interval_ms: 5000
+        fetch_wait_max_ms: 50
+        session_timeout_ms: 45000
+        drain_timeout_ms: 25000
+        decoding:
+          codec: json
+        topic_key: "source_topic"
+        librdkafka_options:
+          partition.assignment.strategy: "cooperative-sticky"
+          fetch.min.bytes: "1048576"
+          fetch.max.bytes: "104857600"
+          max.partition.fetch.bytes: "8388608"
+          queued.min.messages: "200000"
+          queued.max.messages.kbytes: "131072"
+          topic.metadata.refresh.interval.ms: "10000"
+          allow.auto.create.topics: "false"
+
+    transforms:
+      normalize_and_route:
+        type: remap
+        inputs:
+          - kafka_ingest_1
+          - kafka_ingest_2
+          - kafka_ingest_3
+          - kafka_ingest_4
+        drop_on_error: true
+        drop_on_abort: true
+        reroute_dropped: true
+        source: |
+          topic = string!(del(.source_topic))
+          assert!(ends_with(topic, "_click_house"), message: "Invalid topic suffix")
+          parts = split(topic, ".", limit: 2)
+          assert!(length(parts) == 2, message: "Invalid topic format")
+
+          db = string!(parts[0])
+          table_part = string!(parts[1])
+          table = slice!(table_part, 0, -12)
+          assert!(length(db) > 0 && length(table) > 0, message: "Empty db or table")
+
+          ._ch_db = db
+          ._ch_table = table
+
+    sinks:
+      clickhouse_dynamic:
+        type: clickhouse
+        dangerously_allow_unconfined_template_resolution: true
+        inputs:
+          - normalize_and_route
+        endpoint: "http://clickhouse-poc.clickhouse.svc.cluster.local:8123"
+        database: "{{ ._ch_db }}"
+        table: "{{ ._ch_table }}"
+        auth:
+          strategy: basic
+          user: "default"
+          password: ""
+        compression: zstd
+        format: json_each_row
+        date_time_best_effort: true
+        skip_unknown_fields: true
+        encoding:
+          except_fields:
+            - "_ch_db"
+            - "_ch_table"
+            - "source_type"
+        batch:
+          max_events: 500000
+          max_bytes: 157286400
+          timeout_secs: 3
+        request:
+          concurrency: 6
+          timeout_secs: 120
+        buffer:
+          type: memory
+          max_events: 1000000
+          when_full: block
+        acknowledgements:
+          enabled: true
+
+      dlq_quarantine:
+        type: kafka
+        inputs:
+          - normalize_and_route.dropped
+        bootstrap_servers: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+        topic: "c2-ch-dlq-poc-ingest"
+        encoding:
+          codec: json
+        acknowledgements:
+          enabled: true
