@@ -77,6 +77,41 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  rust-batching-service:
+    profiles: ["rust-batcher"]
+    build:
+      context: ./rust-batching-service
+      dockerfile: Dockerfile
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "8696:8686"
+    environment:
+      RUST_LOG: info
+      ENCODER_MODE: raw_json
+      CLUSTER_GROUP: loadtest
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC_REGEX: '^[^.]+\..+_click_house$'
+      KAFKA_AUTO_OFFSET_RESET: earliest
+      KAFKA_WORKER_COUNT: "4"
+      CLICKHOUSE_ENDPOINT: http://10.10.10.21:8123
+      CLICKHOUSE_TABLE_SUFFIX: ""
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
+      CLICKHOUSE_COMPRESSION: lz4
+      BATCH_MAX_EVENTS: "250000"
+      BATCH_MAX_BYTES: "52428800"
+      BATCH_LINGER_MS: "2000"
+      CLICKHOUSE_CONCURRENCY: "6"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8686/health >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
   telemetry-producer:
     profiles: ["docker-producer"]
     build:

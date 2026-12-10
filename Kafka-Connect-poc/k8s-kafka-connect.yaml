@@ -1,0 +1,140 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-connect-ch-config
+  namespace: clickhouse
+data:
+  connector-loadtest.json: |
+    {
+      "connector.class": "com.clickhouse.kafka.connect.ClickHouseSinkConnector",
+      "tasks.max": "16",
+      "hostname": "clickhouse-poc.clickhouse.svc.cluster.local",
+      "port": "8123",
+      "ssl": "false",
+      "username": "default",
+      "password": "",
+      "database": "qa_historian",
+      "topics.regex": "^qa_historian\\..+_click_house$",
+      "transforms": "routeTable",
+      "transforms.routeTable.type": "org.apache.kafka.connect.transforms.RegexRouter",
+      "transforms.routeTable.regex": "^[^.]+\\.(.+)_click_house$",
+      "transforms.routeTable.replacement": "$1",
+      "clickhouseSettings": "date_time_input_format=best_effort,input_format_skip_unknown_fields=1",
+      "exactlyOnce": "false",
+      "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+      "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+      "value.converter.schemas.enable": "false",
+      "consumer.override.fetch.min.bytes": "1048576",
+      "consumer.override.fetch.max.wait.ms": "200",
+      "consumer.override.max.partition.fetch.bytes": "8388608",
+      "consumer.override.max.poll.records": "50000",
+      "consumer.override.max.poll.interval.ms": "600000",
+      "errors.tolerance": "all",
+      "errors.deadletterqueue.topic.name": "c2-ch-dlq-poc-ingest",
+      "errors.deadletterqueue.context.headers.enable": "true",
+      "errors.log.enable": "true"
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-connect-clickhouse
+  namespace: clickhouse
+  labels:
+    app: kafka-connect-clickhouse
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: kafka-connect-clickhouse
+  template:
+    metadata:
+      labels:
+        app: kafka-connect-clickhouse
+    spec:
+      containers:
+        - name: kafka-connect
+          image: kafka-connect-clickhouse:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: rest
+              containerPort: 8083
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: CONNECT_BOOTSTRAP_SERVERS
+              value: "kafka-cluster-kafka-bootstrap.kafka.svc.cluster.local:9092"
+            - name: CONNECT_REST_ADVERTISED_HOST_NAME
+              value: "$(POD_IP)"
+            - name: CONNECT_REST_PORT
+              value: "8083"
+            - name: CONNECT_GROUP_ID
+              value: "c2-ch-kc-poc-group"
+            - name: CONNECT_CONFIG_STORAGE_TOPIC
+              value: "_ch-connect-configs"
+            - name: CONNECT_OFFSET_STORAGE_TOPIC
+              value: "_ch-connect-offsets"
+            - name: CONNECT_STATUS_STORAGE_TOPIC
+              value: "_ch-connect-status"
+            - name: CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR
+              value: "1"
+            - name: CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR
+              value: "1"
+            - name: CONNECT_STATUS_STORAGE_REPLICATION_FACTOR
+              value: "1"
+            - name: CONNECT_KEY_CONVERTER
+              value: "org.apache.kafka.connect.storage.StringConverter"
+            - name: CONNECT_VALUE_CONVERTER
+              value: "org.apache.kafka.connect.json.JsonConverter"
+            - name: CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE
+              value: "false"
+            - name: CONNECT_PLUGIN_PATH
+              value: "/usr/share/java,/usr/share/confluent-hub-components"
+            - name: CONNECT_CONNECTOR_CLIENT_CONFIG_OVERRIDE_POLICY
+              value: "All"
+            - name: CONNECT_OFFSET_FLUSH_INTERVAL_MS
+              value: "5000"
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms2G -Xmx4G"
+          volumeMounts:
+            - name: connector-configs
+              mountPath: /etc/connect-configs
+              readOnly: true
+          resources:
+            requests:
+              cpu: "2"
+              memory: "4Gi"
+            limits:
+              cpu: "6"
+              memory: "6Gi"
+          readinessProbe:
+            httpGet:
+              path: /connectors
+              port: 8083
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /connectors
+              port: 8083
+            initialDelaySeconds: 40
+            periodSeconds: 15
+      volumes:
+        - name: connector-configs
+          configMap:
+            name: kafka-connect-ch-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-connect-clickhouse
+  namespace: clickhouse
+spec:
+  selector:
+    app: kafka-connect-clickhouse
+  ports:
+    - name: rest
+      port: 8083
+      targetPort: 8083

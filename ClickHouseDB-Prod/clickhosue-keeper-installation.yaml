@@ -1,0 +1,48 @@
+
+apiVersion: clickhouse-keeper.altinity.com/v1
+kind: ClickHouseKeeperInstallation
+
+metadata:
+  name: clickhouse-keeper
+  namespace: clickhouse
+
+spec:
+  configuration:
+    clusters:
+      - name: chk01
+        layout:
+          replicasCount: 3
+
+  defaults:
+    templates:
+      podTemplate: keeper-pod
+      volumeClaimTemplate: keeper-storage
+
+  templates:
+    podTemplates:
+      - name: keeper-pod
+        spec:
+          containers:
+            - name: clickhouse-keeper
+              image: altinity/clickhouse-keeper:25.8.16.10002.altinitystable
+              imagePullPolicy: IfNotPresent
+              resources:
+                requests:
+                  memory: 256Mi
+                  cpu: "1"
+                limits:
+                  memory: 4Gi
+                  cpu: "2"
+          securityContext:
+            fsGroup: 101
+
+    volumeClaimTemplates:
+      - name: keeper-storage
+        reclaimPolicy: Retain
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          storageClassName: ceph-block
+          resources:
+            requests:
+              storage: 20Gi

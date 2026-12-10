@@ -1,0 +1,91 @@
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <minio>
+                <type>s3</type>
+                <!-- Ensure trailing slash is included -->
+                <endpoint>http://cluster.local</endpoint>
+                <access_key_id>YOUR_MINIO_ACCESS_KEY</access_key_id>
+                <secret_access_key>YOUR_MINIO_SECRET_KEY</secret_access_key>
+                <metadata_path>/var/lib/clickhouse/disks/minio/</metadata_path>
+            </minio>
+            <!-- Optional: Local cache on your 1Ti PVC to speed up MinIO reads -->
+            <minio_cache>
+                <type>cache</type>
+                <disk>minio</disk>
+                <path>/var/lib/clickhouse/disks/minio_cache/</path>
+                <max_size>50Gi</max_size>
+            </minio_cache>
+        </disks>
+        <policies>
+        <!-- Policy 1: Store data exclusively in MinIO (with cache) -->
+            <minio_only>
+                <volumes>
+                    <main>
+                        <disk>minio_cache</disk>
+                    </main>
+                </volumes>
+            </minio_only>
+            <!-- Policy 2: Tiered storage (Hot on 1Ti local PVC, Cold on MinIO) -->
+            <tiered_minio>
+                <volumes>
+                    <hot>
+                        <disk>default</disk>
+                    </hot>
+                    <cold>
+                        <disk>minio_cache</disk>
+                    </cold>
+                </volumes>
+            </tiered_minio>
+        </policies>
+    </storage_configuration>
+</clickhouse>
+
+
+
+
+
+
+
+
+
+
+
+
+<clickhouse>
+          <storage_configuration>
+            <disks>
+              <minio_s3>
+                <type>s3</type>
+                <endpoint>https://minio.minio.svc.cluster.local:9000/ch-data/clickhouse/{shard}/{replica}/</endpoint>
+                <access_key_id from_env="MINIO_ACCESS_KEY"/>
+                <secret_access_key from_env="MINIO_SECRET_KEY"/>
+                <metadata_path>/var/lib/clickhouse/disks/minio_s3/</metadata_path>
+                <send_metadata>true</send_metadata>
+              </minio_s3>
+
+              <minio_cache>
+                <type>cache</type>
+                <disk>minio_s3</disk>
+                <path>/var/lib/clickhouse/disks/minio_cache/</path>
+                <max_size>100Gi</max_size>
+              </minio_cache>
+            </disks>
+
+            <policies>
+              <hot_cold>
+                <volumes>
+                  <hot>
+                    <disk>default</disk>
+                    <volume_priority>1</volume_priority>
+                  </hot>
+                  <cold>
+                    <disk>minio_cache</disk>
+                    <volume_priority>2</volume_priority>
+                    <perform_ttl_move_on_insert>0</perform_ttl_move_on_insert>
+                  </cold>
+                </volumes>
+              </hot_cold>
+            </policies>
+          </storage_configuration>
+        </clickhouse>

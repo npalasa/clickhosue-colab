@@ -1,0 +1,14 @@
+{
+	"folders": [
+		{
+			"path": "../../.."
+		},
+		{
+			"path": "../../../../c2-rust/data_generator_historical"
+		},
+		{
+			"path": "../../../../Custom-Batching-Service-Rust"
+		}
+	],
+	"settings": {}
+}

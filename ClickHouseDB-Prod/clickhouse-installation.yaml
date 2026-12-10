@@ -1,0 +1,71 @@
+
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+
+metadata:
+  name: production-cluster
+  namespace: clickhouse
+
+spec:
+  defaults:
+    templates:
+      podTemplate: clickhouse-pod
+      dataVolumeClaimTemplate: clickhouse-data
+
+  configuration:
+
+    # ClickHouse Keeper connection
+    zookeeper:
+      nodes:
+        - host: keeper-clickhouse-keeper.clickhouse.svc.cluster.local
+          port: 2181
+
+    # Cluster topology
+    clusters:
+      - name: analytics
+        layout:
+          shardsCount: 2
+          replicasCount: 2
+
+    # Database configuration
+    settings:
+      max_connections: 4096
+      max_concurrent_queries: 200
+      max_server_memory_usage_to_ram_ratio: 0.85
+
+  templates:
+
+    # ClickHouse pod template
+    podTemplates:
+      - name: clickhouse-pod
+        spec:
+          containers:
+            - name: clickhouse
+              image: altinity/clickhouse-server:25.8.16.10002.altinitystable
+              imagePullPolicy: IfNotPresent
+
+              resources:
+                requests:
+                  memory: 8Gi
+                  cpu: "4"
+                limits:
+                  memory: 16Gi
+                  cpu: "8"
+
+              volumeMounts:
+                - name: clickhouse-data
+                  mountPath: /var/lib/clickhouse
+
+    # Persistent storage template
+    volumeClaimTemplates:
+      - name: clickhouse-data
+        reclaimPolicy: Retain
+        spec:
+          accessModes:
+            - ReadWriteOnce
+
+          storageClassName: ceph-block
+
+          resources:
+            requests:
+              storage: 500Gi

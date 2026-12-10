@@ -1,0 +1,35 @@
+{
+  "connector.class": "com.clickhouse.kafka.connect.ClickHouseSinkConnector",
+  "tasks.max": "12",
+
+  "hostname": "10.10.10.21",
+  "port": "8123",
+  "ssl": "false",
+  "username": "default",
+  "password": "",
+  "database": "loadtest_db",
+
+  "topics.regex": "^loadtest_db\\..+_click_house$",
+  "transforms": "routeTable",
+  "transforms.routeTable.type": "org.apache.kafka.connect.transforms.RegexRouter",
+  "transforms.routeTable.regex": "^[^.]+\\.(.+)_click_house$",
+  "transforms.routeTable.replacement": "$1",
+
+  "clickhouseSettings": "date_time_input_format=best_effort,input_format_skip_unknown_fields=1",
+  "exactlyOnce": "false",
+
+  "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false",
+
+  "consumer.override.fetch.min.bytes": "1048576",
+  "consumer.override.fetch.max.wait.ms": "200",
+  "consumer.override.max.partition.fetch.bytes": "8388608",
+  "consumer.override.max.poll.records": "50000",
+  "consumer.override.max.poll.interval.ms": "600000",
+
+  "errors.tolerance": "all",
+  "errors.deadletterqueue.topic.name": "c2-ch-dlq-loadtest-ingest",
+  "errors.deadletterqueue.context.headers.enable": "true",
+  "errors.log.enable": "true"
+}
