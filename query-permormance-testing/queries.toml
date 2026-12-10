@@ -1,19 +1,19 @@
-# Simplified Historian Dashboard Workload for cluster_test distributed tables:
+# Historian Dashboard Workload (Medium-to-Large Time Ranges) for cluster_test distributed tables:
 #   - condition_data_dist        (Distributed -> condition_data)
 #   - condition_data_minute_dist (Distributed -> condition_data_minute)
 #   - condition_data_hour_dist   (Distributed -> condition_data_hour)
 #   - condition_data_day_dist    (Distributed -> condition_data_day)
 #
-# Focus: 97% tag + time dashboard & historian queries (low/medium complexity),
-#        3% rare assetId + formItemId rollup lookup, no heavy raw full-scan analytics.
+# Focus: 98% tag + time dashboard & historian queries (low/medium complexity) spanning 24h -> 365d,
+#        2% rare assetId + formItemId rollup lookup, no unindexed non-tag raw full-partition scans.
 
-# -------------------- LOW INTENSITY (Live Tag Readouts & Single-Tag Rollup Charts) --------------------
+# -------------------- LOW INTENSITY (Live Tag Readouts & Multi-Day/Month/Year Rollup Charts) --------------------
 
 [[queries]]
 name = "latest_tag_value"
-weight = 20
+weight = 10
 intensity = "low"
-window_minutes = 60
+window_minutes = 1440
 sql = """
 SELECT
     toUnixTimestamp64Milli(t) AS ts_ms,
@@ -29,9 +29,9 @@ SETTINGS optimize_skip_unused_shards = 1
 
 [[queries]]
 name = "minute_rollup_by_tag"
-weight = 16
+weight = 10
 intensity = "low"
-window_minutes = 360
+window_minutes = 10080
 sql = """
 SELECT
     (toInt64(toUnixTimestamp(toStartOfMinute(bucket))) * toInt64(1000)) AS bucket_ms,
@@ -45,15 +45,15 @@ WHERE tag = '{{tag}}'
 GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
-LIMIT 3000
+LIMIT 10080
 SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
 name = "hour_rollup_by_tag"
-weight = 14
+weight = 10
 intensity = "low"
-window_minutes = 4320
+window_minutes = 129600
 sql = """
 SELECT
     (toInt64(toUnixTimestamp(toStartOfHour(bucket))) * toInt64(1000)) AS bucket_ms,
@@ -68,7 +68,7 @@ WHERE tag = '{{tag}}'
 GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
-LIMIT 3000
+LIMIT 5000
 SETTINGS optimize_skip_unused_shards = 1
 """
 
@@ -76,7 +76,7 @@ SETTINGS optimize_skip_unused_shards = 1
 name = "day_rollup_by_tag"
 weight = 8
 intensity = "low"
-window_minutes = 43200
+window_minutes = 525600
 sql = """
 SELECT
     (toInt64(toUnixTimestamp(toStartOfDay(bucket))) * toInt64(1000)) AS bucket_ms,
@@ -95,14 +95,14 @@ LIMIT 3000
 SETTINGS optimize_skip_unused_shards = 1
 """
 
-# -------------------- MEDIUM INTENSITY (Multi-Tag Cards, Multi-Pen Charts, Bounded Raw Zoom, Rare Asset/Form Rollup) --------------------
+# -------------------- MEDIUM INTENSITY (Large-Range Tag Scans, Multi-Tag Charts, Multi-Month/Year Rollups) --------------------
 
 [[queries]]
 name = "latest_multi_tag_values"
-weight = 12
+weight = 8
 intensity = "medium"
-window_minutes = 60
-tag_batch_size = 20
+window_minutes = 1440
+tag_batch_size = 25
 sql = """
 SELECT
     tag,
@@ -117,12 +117,74 @@ SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
-name = "minute_rollup_multi_tag_chart"
-weight = 12
+name = "raw_tag_zoom_window"
+weight = 8
 intensity = "medium"
-window_minutes = 360
-tag_batch_size = 15
-bucket_ms = 300000
+window_minutes = 1440
+sql = """
+SELECT
+    toUnixTimestamp64Milli(t) AS ts_ms,
+    v
+FROM {{db}}.condition_data_dist
+WHERE tag = '{{tag}}'
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t <= toDateTime('{{end_ts}}', 'UTC')
+ORDER BY t ASC
+LIMIT 10000
+SETTINGS optimize_skip_unused_shards = 1
+"""
+
+[[queries]]
+name = "raw_tag_hourly_downsampled_7d"
+weight = 9
+intensity = "medium"
+window_minutes = 10080
+sql = """
+SELECT
+    (toInt64(toUnixTimestamp(toStartOfHour(t))) * toInt64(1000)) AS bucket_ms,
+    count() AS cnt,
+    avg(v) AS avg_v,
+    min(v) AS min_v,
+    max(v) AS max_v
+FROM {{db}}.condition_data_dist
+WHERE tag = '{{tag}}'
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t < toDateTime('{{end_ts}}', 'UTC')
+GROUP BY bucket_ms
+ORDER BY bucket_ms ASC
+SETTINGS optimize_skip_unused_shards = 1
+"""
+
+[[queries]]
+name = "raw_multi_tag_daily_summary_30d"
+weight = 7
+intensity = "medium"
+window_minutes = 43200
+tag_batch_size = 10
+sql = """
+SELECT
+    tag,
+    (toInt64(toUnixTimestamp(toStartOfDay(t))) * toInt64(1000)) AS day_ms,
+    count() AS cnt,
+    avg(v) AS avg_v,
+    min(v) AS min_v,
+    max(v) AS max_v
+FROM {{db}}.condition_data_dist
+WHERE tag IN ({{tags}})
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t < toDateTime('{{end_ts}}', 'UTC')
+GROUP BY tag, day_ms
+ORDER BY tag ASC, day_ms ASC
+SETTINGS optimize_skip_unused_shards = 1
+"""
+
+[[queries]]
+name = "minute_rollup_multi_tag_chart"
+weight = 10
+intensity = "medium"
+window_minutes = 10080
+tag_batch_size = 20
+bucket_ms = 900000
 sql = """
 SELECT
     tag,
@@ -141,28 +203,57 @@ SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
-name = "raw_tag_zoom_window"
+name = "hour_rollup_multi_tag_chart_30d"
 weight = 8
 intensity = "medium"
-window_minutes = 15
+window_minutes = 43200
+tag_batch_size = 20
 sql = """
 SELECT
-    toUnixTimestamp64Milli(t) AS ts_ms,
-    v
-FROM {{db}}.condition_data_dist
-WHERE tag = '{{tag}}'
-  AND t >= toDateTime('{{start_ts}}', 'UTC')
-  AND t <= toDateTime('{{end_ts}}', 'UTC')
-ORDER BY t ASC
-LIMIT 5000
+    tag,
+    (toInt64(toUnixTimestamp(toStartOfHour(bucket))) * toInt64(1000)) AS bucket_ms,
+    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_val,
+    minMerge(min_state) AS min_val,
+    maxMerge(max_state) AS max_val
+FROM {{db}}.condition_data_hour_dist
+WHERE tag IN ({{tags}})
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
+GROUP BY tag, bucket_ms
+HAVING countMerge(count_state) > 0
+ORDER BY tag ASC, bucket_ms ASC
 SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
-name = "tag_kpi_summary_24h"
-weight = 7
+name = "day_rollup_multi_tag_comparison_1y"
+weight = 6
 intensity = "medium"
-window_minutes = 1440
+window_minutes = 525600
+tag_batch_size = 25
+sql = """
+SELECT
+    tag,
+    (toInt64(toUnixTimestamp(toStartOfDay(bucket))) * toInt64(1000)) AS bucket_ms,
+    countMerge(count_state) AS cnt,
+    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_val,
+    minMerge(min_state) AS min_val,
+    maxMerge(max_state) AS max_val
+FROM {{db}}.condition_data_day_dist
+WHERE tag IN ({{tags}})
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
+GROUP BY tag, bucket_ms
+HAVING countMerge(count_state) > 0
+ORDER BY tag ASC, bucket_ms ASC
+SETTINGS optimize_skip_unused_shards = 1
+"""
+
+[[queries]]
+name = "tag_kpi_summary_30d"
+weight = 4
+intensity = "medium"
+window_minutes = 43200
 sql = """
 SELECT
     countMerge(count_state) AS total_cnt,
@@ -178,9 +269,9 @@ SETTINGS optimize_skip_unused_shards = 1
 
 [[queries]]
 name = "hour_rollup_by_asset_form"
-weight = 3
+weight = 2
 intensity = "medium"
-window_minutes = 1440
+window_minutes = 43200
 sql = """
 SELECT
     (toInt64(toUnixTimestamp(toStartOfHour(bucket))) * toInt64(1000)) AS bucket_ms,
@@ -193,6 +284,6 @@ WHERE bucket >= toDateTime('{{start_ts}}', 'UTC')
 GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
-LIMIT 3000
+LIMIT 5000
 SETTINGS optimize_skip_unused_shards = 1
 """

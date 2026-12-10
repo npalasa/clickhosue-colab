@@ -210,7 +210,10 @@ impl Workload {
             let window_mins = spec.window_minutes.unwrap_or(pool.window_minutes).max(1);
             let anchor_ms = sample.map(|s| s.ts_ms).filter(|&ts| ts > 0);
             let (start, end) = pick_time_window(pool, window_mins, anchor_ms, rng);
-            sql = sql.replace("{{start_ts}}", &start.format("%Y-%m-%d %H:%M:%S").to_string());
+            sql = sql.replace(
+                "{{start_ts}}",
+                &start.format("%Y-%m-%d %H:%M:%S").to_string(),
+            );
             sql = sql.replace("{{end_ts}}", &end.format("%Y-%m-%d %H:%M:%S").to_string());
             sql = sql.replace("{{from_ms}}", &start.timestamp_millis().to_string());
             sql = sql.replace("{{to_ms}}", &end.timestamp_millis().to_string());
@@ -240,12 +243,14 @@ fn pick_time_window(
     let window = Duration::minutes(window_minutes);
     let window_secs = window.num_seconds().max(60);
 
+    let max_end = pool.max_ts + Duration::minutes(1);
+    let min_end = (pool.min_ts + window).min(max_end);
     let end = if let Some(ts_ms) = anchor_ms.and_then(|m| Utc.timestamp_millis_opt(m).single()) {
-        // Jitter around the real data point's timestamp so the window always overlaps real data
-        // while varying start/end bounds across requests.
+        // Jitter around the real data point's timestamp so the window overlaps real data
+        // while keeping large windows (e.g. 90d/365d) inside [pool.min_ts, pool.max_ts].
         let jitter_secs = rng.gen_range(60..=window_secs);
         let candidate_end = ts_ms + Duration::seconds(jitter_secs);
-        candidate_end.min(pool.max_ts + Duration::minutes(1))
+        candidate_end.max(min_end).min(max_end)
     } else {
         let span_secs = (pool.max_ts - pool.min_ts).num_seconds().max(0);
         if span_secs > window_secs {
@@ -259,7 +264,10 @@ fn pick_time_window(
     // Align to whole minutes so minute/hour rollup queries align cleanly when applicable.
     let aligned_start_ms = (start.timestamp_millis() / 60_000) * 60_000;
     let aligned_end_ms = (end.timestamp_millis() / 60_000) * 60_000;
-    let start_aligned = Utc.timestamp_millis_opt(aligned_start_ms).single().unwrap_or(start);
+    let start_aligned = Utc
+        .timestamp_millis_opt(aligned_start_ms)
+        .single()
+        .unwrap_or(start);
     let end_aligned = Utc
         .timestamp_millis_opt(aligned_end_ms.max(aligned_start_ms + 60_000))
         .single()
@@ -324,7 +332,11 @@ mod tests {
         let pool = ParameterPool {
             database: "qa_historian".to_string(),
             samples: Vec::new(),
-            tags: vec!["TAG'1".to_string(), "TAG_2".to_string(), "TAG_3".to_string()],
+            tags: vec![
+                "TAG'1".to_string(),
+                "TAG_2".to_string(),
+                "TAG_3".to_string(),
+            ],
             asset_ids: vec![42],
             form_item_ids: vec![99],
             org_ids: vec![7],
@@ -367,5 +379,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn large_window_stays_within_pool_bounds_when_anchored() {
+        let min_ts = Utc.with_ymd_and_hms(2021, 1, 10, 0, 0, 0).unwrap();
+        let max_ts = Utc.with_ymd_and_hms(2025, 3, 31, 0, 0, 0).unwrap();
+        let pool = ParameterPool {
+            min_ts,
+            max_ts,
+            ..ParameterPool::default()
+        };
+        let mut rng = StdRng::seed_from_u64(99);
+        let anchor_ms = min_ts.timestamp_millis() + 3_600_000;
+        let (start, end) = pick_time_window(&pool, 525_600, Some(anchor_ms), &mut rng);
+        assert!(start >= min_ts - Duration::minutes(1));
+        assert!(end <= max_ts + Duration::minutes(1));
+        assert_eq!((end - start).num_minutes(), 525_600);
     }
 }
