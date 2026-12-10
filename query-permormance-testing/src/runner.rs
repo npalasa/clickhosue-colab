@@ -225,13 +225,10 @@ async fn run_phase(
     let ctrl_c_handle = if listen_ctrl_c {
         let stop_ref = Arc::clone(&stop_flag);
         Some(tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                println!(
-                    "\nCtrl+C received — finishing in-flight queries and generating report..."
-                );
-                let _ = std::io::stdout().flush();
-                stop_ref.store(true, Ordering::Relaxed);
-            }
+            let sig = wait_for_shutdown_signal().await;
+            println!("\n{sig} received — finishing in-flight queries and generating report...");
+            let _ = std::io::stdout().flush();
+            stop_ref.store(true, Ordering::Relaxed);
         }))
     } else {
         None
@@ -458,6 +455,29 @@ fn claim_budget(remaining: &AtomicU64) -> bool {
             Ok(_) => return true,
             Err(actual) => cur = actual,
         }
+    }
+}
+
+async fn wait_for_shutdown_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => "SIGINT",
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => "SIGTERM",
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "SIGINT"
     }
 }
 
