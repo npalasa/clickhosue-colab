@@ -13,11 +13,10 @@ High-throughput query benchmarking tool built with the official **ClickHouse Rus
 
 ## Predefined Query Pattern Files
 
-- **`queries.toml`** (default): Weighted mix across `condition_data_new`, `condition_data_minute`, and `condition_data_hour`:
-  - **Low intensity (~35%):** `latest_tag_value`, `minute_rollup_by_tag`, `hour_rollup_by_tag` (uses `(tag, t)` / `(tag, bucket)` primary-key prefixes)
-  - **Medium intensity (~35%):** `last_saved_time_multi_tags`, `all_data_between_raw`, `minute_rollup_multi_tag_history`, `minute_rollup_tag_stats`
-  - **High CPU intensity (~30%):** `tag_quantile_median_mode`, `multi_tag_raw_history_buckets`, `condition_second_buckets_asset_form`, `hour_rollup_by_asset_form`, `sync_dimensions_groupby`, `org_wide_heavy_percentiles`
-- **`queries-with-rollups.toml`**: Heavy CPU stress mix across the same 3 tables (`QUERIES_FILE=queries-with-rollups.toml`).
+- **`queries.toml`** (default): Historian dashboard workload across `condition_data_dist`, `condition_data_minute_dist`, `condition_data_hour_dist`, and `condition_data_day_dist` (97% tag + time queries, 3% rare asset/form rollup, low/medium intensity only):
+  - **Low intensity:** `latest_tag_value`, `minute_rollup_by_tag`, `hour_rollup_by_tag`, `day_rollup_by_tag` (uses `(tag, t)` / `(tag, bucket)` primary-key prefixes)
+  - **Medium intensity:** `latest_multi_tag_values`, `minute_rollup_multi_tag_chart`, `raw_tag_zoom_window`, `tag_kpi_summary_24h`, `hour_rollup_by_asset_form`
+- **`queries-with-rollups.toml`**: Heavy CPU stress mix across the distributed tables (`QUERIES_FILE=queries-with-rollups.toml`).
 
 ### Supported Runtime Template Placeholders
 
@@ -61,7 +60,7 @@ Copy `.env.example` to `.env` (loaded automatically on startup) or set environme
 | `TARGET_QPS` | `0` | `0` = closed-loop continuous max QPS; `>0` = open-loop paced QPS |
 | `QUERIES_FILE` | `queries.toml` | Weighted SQL workload file |
 | `BENCH_QUERY` | *(unset)* | Optional single SQL string overriding `QUERIES_FILE` |
-| `SEED_TAGS_TABLE` | *(unset)* | Table name (e.g. `condition_data_new`) to sample `tag`, `assetId`, `formItemId`, `orgId`, `conditionDataId`, and `t` bounds |
+| `SEED_TAGS_TABLE` | *(unset)* | Table name (e.g. `condition_data_dist`) to sample `tag`, `assetId`, `formItemId`, `orgId`, `conditionDataId`, and `t` bounds |
 | `TAG_BATCH_SIZE` | `50` | Default number of tags expanded into `{{tags}}` |
 | `BUCKET_MS` | `60000` | Default bucket duration expanded into `{{duration_ms}}` |
 | `PRINT_SAMPLE_QUERIES` | `true` | Prints 1 runtime-formatted SQL preview per template before starting |
@@ -85,9 +84,9 @@ cargo run --release
 
 ```powershell
 $env:CLICKHOUSE_URL = "http://10.10.10.21:8123"
-$env:CLICKHOUSE_DATABASE = "loadtest_db"
+$env:CLICKHOUSE_DATABASE = "cluster_test"
 $env:CONCURRENCY = "32"
 $env:DURATION_SECS = "20"
-$env:BENCH_QUERY = "SELECT count() FROM condition_data_new"
+$env:BENCH_QUERY = "SELECT count() FROM condition_data_dist"
 cargo run --release
 ```

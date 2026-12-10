@@ -1,4 +1,4 @@
-# Heavy CPU-focused stress workload across condition_data_new, condition_data_minute, condition_data_hour
+# Heavy CPU-focused stress workload across condition_data_dist, condition_data_minute_dist, condition_data_hour_dist, condition_data_day_dist
 # Select via: QUERIES_FILE=queries-with-rollups.toml
 
 [[queries]]
@@ -14,10 +14,10 @@ SELECT
     ({{from_ms}} + intDiv(toUnixTimestamp64Milli(t) - {{from_ms}}, {{duration_ms}}) * {{duration_ms}}) AS bucket_ms,
     (sum(v) / nullIf(toFloat64(count()), 0)) AS avg_val,
     (max(v) - min(v)) AS range_val
-FROM {{db}}.condition_data_new
+FROM {{db}}.condition_data_dist
 WHERE tag IN ({{tags}})
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY tag, bucket_ms
 HAVING count() > 0
 ORDER BY tag ASC, bucket_ms ASC
@@ -37,10 +37,10 @@ SELECT
     quantile(0.50)(v) AS med_v,
     quantile(0.95)(v) AS p95_v,
     quantile(0.99)(v) AS p99_v
-FROM {{db}}.condition_data_new
+FROM {{db}}.condition_data_dist
 WHERE tag IN ({{tags}})
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY tag
 """
 
@@ -57,10 +57,10 @@ SELECT
     ({{from_ms}} + intDiv(toInt64(toUnixTimestamp(bucket)) * toInt64(1000) - {{from_ms}}, {{duration_ms}}) * {{duration_ms}}) AS bucket_ms,
     (sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0)) AS metric_val,
     (maxMerge(max_state) - minMerge(min_state)) AS range_val
-FROM {{db}}.condition_data_minute
+FROM {{db}}.condition_data_minute_dist
 WHERE tag IN ({{tags}})
-  AND bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY tag, bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY tag ASC, bucket_ms ASC
@@ -78,9 +78,9 @@ SELECT
     sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v,
     minMerge(min_state) AS min_v,
     maxMerge(max_state) AS max_v
-FROM {{db}}.condition_data_hour
-WHERE bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
+FROM {{db}}.condition_data_hour_dist
+WHERE bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
   AND assetId = {{asset_id}}
   AND formItemId = {{form_item_id}}
 GROUP BY bucket_ms

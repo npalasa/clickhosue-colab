@@ -1,40 +1,46 @@
-# Weighted query benchmark workload for qa_historian tables:
-#   - condition_data_new    (MergeTree, ORDER BY (tag, t, ifNull(assetId, -1), ifNull(formItemId, -1)))
-#   - condition_data_minute (AggregatingMergeTree, ORDER BY (tag, bucket, assetId, formItemId, ...))
-#   - condition_data_hour   (AggregatingMergeTree, ORDER BY (tag, bucket, assetId, formItemId, ...))
+# Simplified Historian Dashboard Workload for cluster_test distributed tables:
+#   - condition_data_dist        (Distributed -> condition_data)
+#   - condition_data_minute_dist (Distributed -> condition_data_minute)
+#   - condition_data_hour_dist   (Distributed -> condition_data_hour)
+#   - condition_data_day_dist    (Distributed -> condition_data_day)
 #
-# Mix: ~35% low-intensity indexed/rollup lookups, ~35% medium scans/merges, ~30% high-CPU aggregations
+# Focus: 97% tag + time dashboard & historian queries (low/medium complexity),
+#        3% rare assetId + formItemId rollup lookup, no heavy raw full-scan analytics.
 
-# -------------------- LOW INTENSITY (Primary-Key Tag Lookups & Small Rollups) --------------------
+# -------------------- LOW INTENSITY (Live Tag Readouts & Single-Tag Rollup Charts) --------------------
 
 [[queries]]
 name = "latest_tag_value"
-weight = 15
+weight = 20
 intensity = "low"
 window_minutes = 60
 sql = """
-SELECT v
-FROM {{db}}.condition_data_new
+SELECT
+    toUnixTimestamp64Milli(t) AS ts_ms,
+    v
+FROM {{db}}.condition_data_dist
 WHERE tag = '{{tag}}'
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t < toDateTime('{{end_ts}}', 'UTC')
 ORDER BY t DESC
 LIMIT 1
 """
 
 [[queries]]
 name = "minute_rollup_by_tag"
-weight = 10
+weight = 16
 intensity = "low"
 window_minutes = 360
 sql = """
 SELECT
     (toInt64(toUnixTimestamp(toStartOfMinute(bucket))) * toInt64(1000)) AS bucket_ms,
-    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v
-FROM {{db}}.condition_data_minute
+    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v,
+    minMerge(min_state) AS min_v,
+    maxMerge(max_state) AS max_v
+FROM {{db}}.condition_data_minute_dist
 WHERE tag = '{{tag}}'
-  AND bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
@@ -43,7 +49,7 @@ LIMIT 3000
 
 [[queries]]
 name = "hour_rollup_by_tag"
-weight = 10
+weight = 14
 intensity = "low"
 window_minutes = 4320
 sql = """
@@ -53,211 +59,131 @@ SELECT
     sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v,
     minMerge(min_state) AS min_v,
     maxMerge(max_state) AS max_v
-FROM {{db}}.condition_data_hour
+FROM {{db}}.condition_data_hour_dist
 WHERE tag = '{{tag}}'
-  AND bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
 LIMIT 3000
 """
 
-# -------------------- MEDIUM INTENSITY (Multi-Tag Lookups, Raw Ranges & Rollup Merges) --------------------
+[[queries]]
+name = "day_rollup_by_tag"
+weight = 8
+intensity = "low"
+window_minutes = 43200
+sql = """
+SELECT
+    (toInt64(toUnixTimestamp(toStartOfDay(bucket))) * toInt64(1000)) AS bucket_ms,
+    countMerge(count_state) AS cnt,
+    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v,
+    minMerge(min_state) AS min_v,
+    maxMerge(max_state) AS max_v
+FROM {{db}}.condition_data_day_dist
+WHERE tag = '{{tag}}'
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
+GROUP BY bucket_ms
+HAVING countMerge(count_state) > 0
+ORDER BY bucket_ms ASC
+LIMIT 3000
+"""
+
+# -------------------- MEDIUM INTENSITY (Multi-Tag Cards, Multi-Pen Charts, Bounded Raw Zoom, Rare Asset/Form Rollup) --------------------
 
 [[queries]]
-name = "last_saved_time_multi_tags"
-weight = 10
+name = "latest_multi_tag_values"
+weight = 12
 intensity = "medium"
-tag_batch_size = 50
+window_minutes = 60
+tag_batch_size = 20
 sql = """
 SELECT
     tag,
-    maxOrNull(toUnixTimestamp64Milli(t)) AS last_ms
-FROM {{db}}.condition_data_new
+    max(toUnixTimestamp64Milli(t)) AS last_ms,
+    argMax(v, t) AS last_v
+FROM {{db}}.condition_data_dist
 WHERE tag IN ({{tags}})
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY tag
 """
 
 [[queries]]
-name = "all_data_between_raw"
-weight = 10
+name = "minute_rollup_multi_tag_chart"
+weight = 12
 intensity = "medium"
-window_minutes = 30
-sql = """
-SELECT
-    toUnixTimestamp64Milli(t) AS ts_ms,
-    v
-FROM {{db}}.condition_data_new
-WHERE tag = '{{tag}}'
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t <= fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
-ORDER BY t ASC
-"""
-
-[[queries]]
-name = "minute_rollup_multi_tag_history"
-weight = 10
-intensity = "medium"
-window_minutes = 720
-tag_batch_size = 200
+window_minutes = 360
+tag_batch_size = 15
 bucket_ms = 300000
 sql = """
 SELECT
     tag,
     ({{from_ms}} + intDiv(toInt64(toUnixTimestamp(bucket)) * toInt64(1000) - {{from_ms}}, {{duration_ms}}) * {{duration_ms}}) AS bucket_ms,
-    (sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0)) AS avg_val,
-    (maxMerge(max_state) - minMerge(min_state)) AS range_val
-FROM {{db}}.condition_data_minute
+    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_val,
+    minMerge(min_state) AS min_val,
+    maxMerge(max_state) AS max_val
+FROM {{db}}.condition_data_minute_dist
 WHERE tag IN ({{tags}})
-  AND bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY tag, bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY tag ASC, bucket_ms ASC
 """
 
 [[queries]]
-name = "minute_rollup_tag_stats"
-weight = 5
+name = "raw_tag_zoom_window"
+weight = 8
+intensity = "medium"
+window_minutes = 15
+sql = """
+SELECT
+    toUnixTimestamp64Milli(t) AS ts_ms,
+    v
+FROM {{db}}.condition_data_dist
+WHERE tag = '{{tag}}'
+  AND t >= toDateTime('{{start_ts}}', 'UTC')
+  AND t <= toDateTime('{{end_ts}}', 'UTC')
+ORDER BY t ASC
+LIMIT 5000
+"""
+
+[[queries]]
+name = "tag_kpi_summary_24h"
+weight = 7
 intensity = "medium"
 window_minutes = 1440
 sql = """
 SELECT
     countMerge(count_state) AS total_cnt,
-    sumMerge(sum_state) AS total_sum,
+    sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v,
     minMerge(min_state) AS overall_min,
     maxMerge(max_state) AS overall_max
-FROM {{db}}.condition_data_minute
+FROM {{db}}.condition_data_minute_dist
 WHERE tag = '{{tag}}'
-  AND bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
-"""
-
-# -------------------- HIGH CPU INTENSITY (Quantiles, Non-Tag Prefix Scans, Sync Scans) --------------------
-
-[[queries]]
-name = "tag_quantile_median_mode"
-weight = 8
-intensity = "high"
-window_minutes = 180
-sql = """
-SELECT
-    count() AS cnt,
-    avg(v) AS mean_v,
-    quantile(0.5)(v) AS med_v,
-    quantile(0.95)(v) AS p95_v,
-    stddevPop(v) AS std_v
-FROM {{db}}.condition_data_new
-WHERE tag = '{{tag}}'
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
-"""
-
-[[queries]]
-name = "multi_tag_raw_history_buckets"
-weight = 8
-intensity = "high"
-window_minutes = 180
-tag_batch_size = 100
-bucket_ms = 60000
-sql = """
-SELECT
-    tag,
-    ({{from_ms}} + intDiv(toUnixTimestamp64Milli(t) - {{from_ms}}, {{duration_ms}}) * {{duration_ms}}) AS bucket_ms,
-    (sum(v) / nullIf(toFloat64(count()), 0)) AS avg_val,
-    (max(v) - min(v)) AS range_val
-FROM {{db}}.condition_data_new
-WHERE tag IN ({{tags}})
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
-GROUP BY tag, bucket_ms
-HAVING count() > 0
-ORDER BY tag ASC, bucket_ms ASC
-"""
-
-[[queries]]
-name = "condition_second_buckets_asset_form"
-weight = 5
-intensity = "high"
-window_minutes = 30
-limit = 1500
-sql = """
-SELECT
-    (intDiv(toUnixTimestamp64Milli(t), toInt64(1000)) * toInt64(1000)) AS bucket_ms,
-    sum(v) / nullIf(count(), 0) AS avg_v
-FROM {{db}}.condition_data_new
-WHERE t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
-  AND assetId = {{asset_id}}
-  AND formItemId = {{form_item_id}}
-GROUP BY bucket_ms
-HAVING count() > 0
-ORDER BY bucket_ms ASC
-LIMIT {{limit}} OFFSET {{offset}}
+  AND bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
 """
 
 [[queries]]
 name = "hour_rollup_by_asset_form"
-weight = 4
-intensity = "high"
+weight = 3
+intensity = "medium"
 window_minutes = 1440
 sql = """
 SELECT
     (toInt64(toUnixTimestamp(toStartOfHour(bucket))) * toInt64(1000)) AS bucket_ms,
     sumMerge(sum_state) / nullIf(toFloat64(countMerge(count_state)), 0) AS avg_v
-FROM {{db}}.condition_data_hour
-WHERE bucket >= toDateTime(intDiv({{from_ms}}, 1000), 'UTC')
-  AND bucket < toDateTime(intDiv({{to_ms}}, 1000), 'UTC')
+FROM {{db}}.condition_data_hour_dist
+WHERE bucket >= toDateTime('{{start_ts}}', 'UTC')
+  AND bucket < toDateTime('{{end_ts}}', 'UTC')
   AND assetId = {{asset_id}}
   AND formItemId = {{form_item_id}}
 GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
 LIMIT 3000
-"""
-
-[[queries]]
-name = "sync_dimensions_groupby"
-weight = 3
-intensity = "high"
-window_minutes = 60
-limit = 2000
-sql = """
-SELECT
-    assetId,
-    formItemId,
-    (toInt64(toUnixTimestamp(toStartOfMinute(t))) * toInt64(1000)) AS bucket_ms,
-    sum(v) / nullIf(count(), 0) AS avg_v
-FROM {{db}}.condition_data_new
-WHERE t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
-  AND isNotNull(assetId) AND assetId > 0
-  AND isNotNull(formItemId) AND formItemId > 0
-GROUP BY assetId, formItemId, bucket_ms
-HAVING count() > 0
-ORDER BY assetId ASC, bucket_ms ASC
-LIMIT {{limit}} OFFSET {{offset}}
-"""
-
-[[queries]]
-name = "org_wide_heavy_percentiles"
-weight = 2
-intensity = "high"
-window_minutes = 120
-sql = """
-SELECT
-    tag,
-    count() AS points,
-    avg(v) AS mean_v,
-    quantile(0.50)(v) AS p50_v,
-    quantile(0.99)(v) AS p99_v,
-    (max(v) - min(v)) AS value_range
-FROM {{db}}.condition_data_new
-WHERE orgId = {{org_id}}
-  AND t >= fromUnixTimestamp64Milli({{from_ms}}, 'UTC')
-  AND t < fromUnixTimestamp64Milli({{to_ms}}, 'UTC')
-GROUP BY tag
-ORDER BY points DESC
-LIMIT 50
 """

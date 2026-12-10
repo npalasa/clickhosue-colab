@@ -311,7 +311,7 @@ mod tests {
             name: "full_pattern".to_string(),
             weight: 10,
             intensity: "high".to_string(),
-            sql: "SELECT tag, ({{from_ms}} + intDiv(toUnixTimestamp64Milli(t) - {{from_ms}}, {{duration_ms}}) * {{duration_ms}}) AS b FROM {{db}}.condition_data WHERE tag IN ({{tags}}) AND assetId={{asset_id}} AND formItemId={{form_item_id}} AND orgId={{org_id}} AND conditionDataId={{condition_data_id}} AND t >= toDateTime64('{{start_ts}}', 3, 'UTC') LIMIT {{limit}} OFFSET {{offset}}".to_string(),
+            sql: "SELECT tag, ({{from_ms}} + intDiv(toUnixTimestamp64Milli(t) - {{from_ms}}, {{duration_ms}}) * {{duration_ms}}) AS b FROM {{db}}.condition_data WHERE tag IN ({{tags}}) AND assetId={{asset_id}} AND formItemId={{form_item_id}} AND orgId={{org_id}} AND conditionDataId={{condition_data_id}} AND t >= toDateTime('{{start_ts}}', 'UTC') AND t < toDateTime('{{end_ts}}', 'UTC') LIMIT {{limit}} OFFSET {{offset}}".to_string(),
             format: None,
             window_minutes: Some(30),
             tag_batch_size: Some(2),
@@ -347,7 +347,25 @@ mod tests {
         assert!(sql.contains("orgId=7"));
         assert!(sql.contains("conditionDataId=555"));
         assert!(sql.contains("300000"));
+        assert!(sql.contains("toDateTime('"));
+        assert!(!sql.contains("fromUnixTimestamp64Milli"));
         assert!(sql.contains("LIMIT 50 OFFSET 0"));
         assert!(!sql.contains("{{"));
+    }
+
+    #[test]
+    fn workload_files_use_todatetime_without_fromunixtimestamp64milli() {
+        for path in ["queries.toml", "queries-with-rollups.toml"] {
+            let raw = fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            let parsed: QueriesFile =
+                toml::from_str(&raw).unwrap_or_else(|e| panic!("parse {path}: {e}"));
+            for q in &parsed.queries {
+                assert!(
+                    !q.sql.contains("fromUnixTimestamp64Milli"),
+                    "{path} query '{}' still uses fromUnixTimestamp64Milli",
+                    q.name
+                );
+            }
+        }
     }
 }
