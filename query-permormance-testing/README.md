@@ -65,6 +65,7 @@ Copy `.env.example` to `.env` (loaded automatically on startup) or set environme
 | `BUCKET_MS` | `60000` | Default bucket duration expanded into `{{duration_ms}}` |
 | `PRINT_SAMPLE_QUERIES` | `true` | Prints 1 runtime-formatted SQL preview per template before starting |
 | `DISABLE_QUERY_CACHE` | `true` | Sends `use_query_cache=0` so ClickHouse executes queries instead of returning cached results |
+| `OPTIMIZE_SKIP_UNUSED_SHARDS` | `true` | Sends `optimize_skip_unused_shards=1` on each query so shard-key queries skip unrelated shards |
 | `COLLECT_SERVER_METRICS` | `true` | Queries `system.query_log` after run using `log_comment` |
 | `REPORT_PATH` | *(unset)* | Writes JSON report to this path (e.g. `benchmark-report.json`) |
 

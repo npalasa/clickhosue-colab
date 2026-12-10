@@ -29,6 +29,7 @@ pub struct ClickHouseSdkExecutor {
     rr_cursor: AtomicUsize,
     query_timeout: Duration,
     disable_query_cache: bool,
+    optimize_skip_unused_shards: bool,
 }
 
 impl ClickHouseSdkExecutor {
@@ -56,6 +57,7 @@ impl ClickHouseSdkExecutor {
             rr_cursor: AtomicUsize::new(0),
             query_timeout: cfg.query_timeout,
             disable_query_cache: cfg.disable_query_cache,
+            optimize_skip_unused_shards: cfg.optimize_skip_unused_shards,
         }
     }
 
@@ -91,6 +93,9 @@ impl QueryExecutor for ClickHouseSdkExecutor {
 
             if self.disable_query_cache {
                 query = query.with_option("use_query_cache", "0");
+            }
+            if self.optimize_skip_unused_shards {
+                query = query.with_option("optimize_skip_unused_shards", "1");
             }
 
             let fut = async {
@@ -506,6 +511,7 @@ mod tests {
             bucket_ms: 60_000,
             print_sample_queries: false,
             disable_query_cache: true,
+            optimize_skip_unused_shards: true,
             collect_server_metrics: false,
             report_path: None,
             run_id: "test-run".to_string(),

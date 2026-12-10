@@ -24,6 +24,7 @@ WHERE tag = '{{tag}}'
   AND t < toDateTime('{{end_ts}}', 'UTC')
 ORDER BY t DESC
 LIMIT 1
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -45,6 +46,7 @@ GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
 LIMIT 3000
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -67,6 +69,7 @@ GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
 LIMIT 3000
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -89,6 +92,7 @@ GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
 LIMIT 3000
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 # -------------------- MEDIUM INTENSITY (Multi-Tag Cards, Multi-Pen Charts, Bounded Raw Zoom, Rare Asset/Form Rollup) --------------------
@@ -109,6 +113,7 @@ WHERE tag IN ({{tags}})
   AND t >= toDateTime('{{start_ts}}', 'UTC')
   AND t < toDateTime('{{end_ts}}', 'UTC')
 GROUP BY tag
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -132,6 +137,7 @@ WHERE tag IN ({{tags}})
 GROUP BY tag, bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY tag ASC, bucket_ms ASC
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -149,6 +155,7 @@ WHERE tag = '{{tag}}'
   AND t <= toDateTime('{{end_ts}}', 'UTC')
 ORDER BY t ASC
 LIMIT 5000
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -166,6 +173,7 @@ FROM {{db}}.condition_data_minute_dist
 WHERE tag = '{{tag}}'
   AND bucket >= toDateTime('{{start_ts}}', 'UTC')
   AND bucket < toDateTime('{{end_ts}}', 'UTC')
+SETTINGS optimize_skip_unused_shards = 1
 """
 
 [[queries]]
@@ -186,4 +194,5 @@ GROUP BY bucket_ms
 HAVING countMerge(count_state) > 0
 ORDER BY bucket_ms ASC
 LIMIT 3000
+SETTINGS optimize_skip_unused_shards = 1
 """
