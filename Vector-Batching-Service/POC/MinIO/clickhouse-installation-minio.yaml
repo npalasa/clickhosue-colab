@@ -1,0 +1,147 @@
+# ClickHouseInstallation with Tiered Storage (Hot: local ceph-block PVC, Cold: MinIO S3 + local cache)
+#
+# 1. Create the MinIO credentials Secret before applying this ClickHouseInstallation:
+#    kubectl -n clickhouse create secret generic minio-credentials \
+#      --from-literal=access_key='YOUR_MINIO_ACCESS_KEY' \
+#      --from-literal=secret_key='YOUR_MINIO_SECRET_KEY'
+#
+# 2. Update the MinIO <endpoint> below if your service name, namespace, TLS (http vs https), or bucket differs.
+#
+# 3. Apply this manifest:
+#    kubectl apply -f clickhouse-installation-minio.yaml
+#
+# 4. Enable tiered storage & age-based TTL on raw condition_data (keep rollups on default hot PVC):
+#    ALTER TABLE cluster_test.condition_data ON CLUSTER analytics
+#        MODIFY SETTING storage_policy = 'hot_cold';
+#    ALTER TABLE cluster_test.condition_data ON CLUSTER analytics
+#        MODIFY TTL t + INTERVAL 30 DAY TO VOLUME 'cold';
+
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+
+metadata:
+  name: production-cluster
+  namespace: clickhouse
+
+spec:
+  defaults:
+    templates:
+      podTemplate: clickhouse-pod
+      dataVolumeClaimTemplate: clickhouse-data
+
+  configuration:
+
+    # ClickHouse Keeper connection
+    zookeeper:
+      nodes:
+        - host: keeper-clickhouse-keeper.clickhouse.svc.cluster.local
+          port: 2181
+
+    # Cluster topology
+    clusters:
+      - name: analytics
+        layout:
+          shardsCount: 2
+          replicasCount: 2
+
+    # Database configuration
+    settings:
+      max_connections: 4096
+      max_concurrent_queries: 200
+      max_server_memory_usage_to_ram_ratio: 0.85
+
+    # Tiered MinIO storage configuration mounted at /etc/clickhouse-server/config.d/storage.xml
+    files:
+      config.d/storage.xml: |
+        <clickhouse>
+          <storage_configuration>
+            <disks>
+              <minio_s3>
+                <type>s3</type>
+                <endpoint>http://minio.minio.svc.cluster.local:9000/ch-data/clickhouse/</endpoint>
+                <access_key_id from_env="MINIO_ACCESS_KEY"/>
+                <secret_access_key from_env="MINIO_SECRET_KEY"/>
+                <metadata_path>/var/lib/clickhouse/disks/minio_s3/</metadata_path>
+              </minio_s3>
+
+              <minio_cache>
+                <type>cache</type>
+                <disk>minio_s3</disk>
+                <path>/var/lib/clickhouse/disks/minio_cache/</path>
+                <max_size>100Gi</max_size>
+              </minio_cache>
+            </disks>
+
+            <policies>
+              <hot_cold>
+                <volumes>
+                  <hot>
+                    <disk>default</disk>
+                  </hot>
+                  <cold>
+                    <disk>minio_cache</disk>
+                    <perform_ttl_move_on_insert>0</perform_ttl_move_on_insert>
+                  </cold>
+                </volumes>
+                <move_factor>0.2</move_factor>
+              </hot_cold>
+
+              <minio_only>
+                <volumes>
+                  <main>
+                    <disk>minio_cache</disk>
+                  </main>
+                </volumes>
+              </minio_only>
+            </policies>
+          </storage_configuration>
+        </clickhouse>
+
+  templates:
+
+    # ClickHouse pod template
+    podTemplates:
+      - name: clickhouse-pod
+        spec:
+          containers:
+            - name: clickhouse
+              image: altinity/clickhouse-server:25.8.16.10002.altinitystable
+              imagePullPolicy: IfNotPresent
+
+              env:
+                - name: MINIO_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-credentials
+                      key: access_key
+                - name: MINIO_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-credentials
+                      key: secret_key
+
+              resources:
+                requests:
+                  memory: 8Gi
+                  cpu: "4"
+                limits:
+                  memory: 16Gi
+                  cpu: "8"
+
+              volumeMounts:
+                - name: clickhouse-data
+                  mountPath: /var/lib/clickhouse
+
+    # Persistent storage template
+    volumeClaimTemplates:
+      - name: clickhouse-data
+        reclaimPolicy: Retain
+        spec:
+          accessModes:
+            - ReadWriteOnce
+
+          storageClassName: ceph-block
+
+          resources:
+            requests:
+              storage: 500Gi
